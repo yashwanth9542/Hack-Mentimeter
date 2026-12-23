@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from agent import Response, build, guard, prompt
 
-ITEM = dict(question="Choose", labels=["North", "East"], seconds=8, key="1")
+ITEM = {"question": "Choose", "labels": ["North", "East"], "seconds": 8, "key": "1"}
 
 
 class Tests(unittest.IsolatedAsyncioTestCase):

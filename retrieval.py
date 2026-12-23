@@ -2,6 +2,7 @@ from time import perf_counter
 
 import faiss
 import numpy as np
+from groq import APIError
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 THRESHOLD = 0.24
@@ -71,7 +72,7 @@ if __name__ == "__main__":
                 if not docs:
                     correct += gold is None
                     continue
-                item = dict(question=q, labels=[])
+                item = {"question": q, "labels": []}
                 messages = prompt(item, docs)
                 if not live:
                     tokens += sum((len(m) + 3) // 4 for _, m in messages)
@@ -85,7 +86,7 @@ if __name__ == "__main__":
                         response.text if guard(item, response, docs) == "ok" else None
                     )
                     correct += (value or "").casefold() == (gold or "").casefold()
-                except Exception as exc:
+                except (APIError, ValueError, TypeError, KeyError) as exc:
                     errors += 1
                     print(type(exc).__name__, file=sys.stderr)
             n = len(CASES)

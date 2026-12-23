@@ -10,10 +10,10 @@ from typing import Literal
 from groq import APIError, RateLimitError
 from langchain_groq import ChatGroq
 from langgraph.graph import END, START, StateGraph
-from playwright.async_api import async_playwright
+from playwright.async_api import Error, async_playwright
 from pydantic import BaseModel, ConfigDict, Field
 
-from participant import read, submit
+from participant import image_text, read, submit
 
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
@@ -31,7 +31,7 @@ def prompt(item, hits):
     if hits:
         system += " Use only sources. Include cited_ids array of supporting keys. If unsupported return low confidence."
     data = json.dumps(
-        dict(question=item["question"], labels=item["labels"], sources=hits)
+        {"question": item["question"], "labels": item["labels"], "sources": hits}
     ).replace("<", r"\u003c")
     return [("system", system), ("human", "<DATA>" + data + "</DATA>")]
 
@@ -73,21 +73,32 @@ def build(page, args, model, index):
             return item
         seen.append(item["key"])
         start = monotonic()
-        return dict(
-            item=item,
-            start=start,
-            deadline=start
+        return {
+            "item": item,
+            "start": start,
+            "deadline": start
             + min(
                 args.seconds,
                 item["seconds"] if item["seconds"] is not None else args.seconds,
             ),
-            attempts=0,
-            hits={},
-            tokens=0,
-            answer=None,
-        )
+            "attempts": 0,
+            "hits": {},
+            "tokens": 0,
+            "answer": None,
+        }
 
-    def classify(s):
+    async def classify(s):
+        if getattr(args, "ocr", False):
+            try:
+                async with asyncio.timeout_at(s["deadline"] - 1):
+                    caption = await image_text(page)
+                if caption == "":
+                    s["reason"] = "empty_ocr"
+                elif caption:
+                    s["item"]["question"] += "\nImage text: " + caption
+            except (OSError, Error, TimeoutError):
+                s["reason"] = "ocr_failed"
+
         s["kind"] = "choice" if s["item"]["labels"] else "text"
         return s
 
@@ -184,21 +195,24 @@ def build(page, args, model, index):
         return {}
 
     g = StateGraph(dict)
-    for name, node in dict(
-        observe=observe,
-        classify=classify,
-        retrieve=retrieve,
-        answer=answer,
-        guard=validate,
-        submit=act,
-        fallback=lambda s: dict(s, status="abstained"),
-        log=log,
-        wait_next=lambda s: {},
-    ).items():
+    for name, node in {
+        "observe": observe,
+        "classify": classify,
+        "retrieve": retrieve,
+        "answer": answer,
+        "guard": validate,
+        "submit": act,
+        "fallback": lambda s: dict(s, status="abstained"),
+        "log": log,
+        "wait_next": lambda s: {},
+    }.items():
         g.add_node(name, node)
     g.add_edge(START, "observe")
     g.add_conditional_edges("observe", lambda s: END if s.get("end") else "classify")
-    g.add_edge("classify", "retrieve" if index else "answer")
+    g.add_conditional_edges(
+        "classify",
+        lambda s: "fallback" if "reason" in s else ("retrieve" if index else "answer"),
+    )
     g.add_conditional_edges("retrieve", lambda s: "answer" if s["hits"] else "fallback")
     g.add_edge("answer", "guard")
     g.add_conditional_edges("guard", route)
@@ -256,6 +270,7 @@ if __name__ == "__main__":
     p.add_argument("--seconds", type=float, default=12)
     p.add_argument("--chunk", type=int, default=12)
     p.add_argument("--k", type=int, default=1)
+    p.add_argument("--ocr", action="store_true")
     p.add_argument("--headless", action="store_true")
     args = p.parse_args()
     if args.k < 1 or args.chunk < 1 or args.seconds <= 1:

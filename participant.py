@@ -23,7 +23,10 @@ READ = r"""({options,field,seen})=>{
 
 async def read(page, seen):
     handle = await page.wait_for_function(
-        READ, arg=dict(options=OPTIONS, field=FIELD, seen=seen), timeout=0, polling=100
+        READ,
+        arg={"options": OPTIONS, "field": FIELD, "seen": seen},
+        timeout=0,
+        polling=100,
     )
     try:
         return await handle.json_value()
@@ -39,7 +42,9 @@ async def submit(page, item, answer):
     )
 
     async def current():
-        now = await page.evaluate(READ, dict(options=OPTIONS, field=FIELD, seen=[]))
+        now = await page.evaluate(
+            READ, {"options": OPTIONS, "field": FIELD, "seen": []}
+        )
         return (
             now
             and now.get("key") == item["key"]
@@ -74,3 +79,32 @@ async def submit(page, item, answer):
         return "confirmed"
     except Error:
         return "unverified"
+
+
+async def image_text(page):
+    """Only capture an explicitly selected question image."""
+    import asyncio
+
+    image = (
+        page.locator('main img[data-testid="question-image"], main figure img')
+        .filter(visible=True)
+        .first
+    )
+    if not await image.count():
+        return None
+    png = await image.screenshot(timeout=1000)
+    proc = await asyncio.create_subprocess_exec(
+        "tesseract",
+        "stdin",
+        "stdout",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        out, _ = await proc.communicate(png)
+        return out.decode().strip()[:1500]
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
