@@ -1,4 +1,6 @@
-# Hackathon-Menti-BT
+# Hack-Mentimeter
+Hackathon Project
+
 
 A Python participant agent for authorized Mentimeter rehearsals. Start with the [local guide](how-to-run-local.md). The offline demo uses Chromium and scripted model output. Live selectors and Groq calls still need validation in a hosted session.
 
