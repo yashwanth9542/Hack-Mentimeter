@@ -2,11 +2,25 @@
 <main><input placeholder="Code"><button onclick="next()">Join</button></main>
 <script>
 let step=0, main=document.querySelector('main')
+const items=[
+ ["Which port serves Aurora?",["North","East"],"North"],
+ ["What day does Aurora service operate?",["Mondays","Tuesdays","Fridays"],"Tuesdays"],
+ ["Which port serves Beacon?",["North","West","East"],"East"],
+ ["What is the Beacon password hint?",[],"Moon"],
+ ["When does the harbor close?",[],"midnight"]
+]
 function next(){
- main.innerHTML=[
- '<small>Question 1 of 2</small><h1>Which port serves Aurora?</h1><button role="radio" onclick="ack()">North</button><button role="radio" onclick="ack()">East</button>',
- '<small>Question 2 of 2</small><h1>What is the Beacon password hint?</h1><textarea></textarea><button onclick="if(document.querySelector(\'textarea\').value===\'Moon\') ack()">Submit</button>',
- 'Session ended'][step++]
+ if(step===items.length){main.innerHTML='Session ended';return}
+ const [q,choices,gold]=items[step++]
+ main.innerHTML='<small>Question '+step+' of '+items.length+'</small><h1>'+q+'</h1><span role="timer">12</span>'
+ if(choices.length){
+   choices.forEach(label=>{const b=document.createElement('button');b.setAttribute('role','radio');b.textContent=label;b.onclick=()=>ack(label);main.append(b)})
+ } else {
+   const f=document.createElement('textarea');main.append(f)
+   const b=document.createElement('button');b.textContent='Submit';b.onclick=()=>ack(f.value);main.append(b)
+ }
+ // Like a host advancing after time expires, an abstention cannot stall rehearsal.
+ const question=step;setTimeout(()=>{if(step===question&&main.querySelector('h1'))next()},12000)
 }
-function ack(){main.innerHTML='Vote received';setTimeout(next,500)}
+function ack(value){main.innerHTML='Vote received';const question=step;setTimeout(()=>{if(step===question)next()},250)}
 </script>

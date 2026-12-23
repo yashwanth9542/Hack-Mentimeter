@@ -5,6 +5,8 @@ import os
 import re
 from pathlib import Path
 from time import monotonic
+from uuid import uuid4
+from collections import Counter
 from typing import Literal
 
 from groq import APIError, RateLimitError
@@ -13,7 +15,8 @@ from langgraph.graph import END, START, StateGraph
 from playwright.async_api import Error, async_playwright
 from pydantic import BaseModel, ConfigDict, Field
 
-from participant import image_text, read, submit
+from participant import JoinError, join, image_text, read, submit
+from rehearsal import DEMO_ANSWER_KEY
 
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
@@ -64,11 +67,39 @@ def guard(item, answer, hits):
     return "ok"
 
 
-def build(page, args, model, index):
+def answer_value(item, answer):
+    if not answer:
+        return None
+    if item["labels"]:
+        i = answer.get("choice_index")
+        return item["labels"][i] if isinstance(i, int) and 0 <= i < len(item["labels"]) else None
+    return answer.get("text")
+
+
+def correctness(item, response, status, answer_key):
+    """Fixture/host key grades confirmed responses only; not an LLM judgment."""
+    gold = answer_key.get(item.get("original_question", item["question"]))
+    if status != "confirmed" or response is None or not gold:
+        return None
+    return response.strip().casefold() in {v.strip().casefold() for v in gold}
+
+
+def build(page, args, model, index, records=None):
     seen = []
+    records = [] if records is None else records
+    answer_key = DEMO_ANSWER_KEY if args.demo else getattr(args, "answer_key", {})
+    run_id = getattr(args, "run_id", uuid4().hex)
 
     async def observe(s):
-        item = await read(page, seen)
+        # Retry transient page reads without rejoining or submitting a second vote.
+        for attempt in range(getattr(args, "read_attempts", 3)):
+            try:
+                item = await read(page, seen, timeout_ms=getattr(args, "idle_seconds", 30) * 1000)
+                break
+            except (Error, TimeoutError):
+                if attempt + 1 == getattr(args, "read_attempts", 3):
+                    return {"end": True, "end_reason": "idle_or_page_error"}
+                print(f"Waiting for next item (retry {attempt + 1})", flush=True)
         if item.get("end"):
             return item
         seen.append(item["key"])
@@ -95,6 +126,7 @@ def build(page, args, model, index):
                 if caption == "":
                     s["reason"] = "empty_ocr"
                 elif caption:
+                    s["item"]["original_question"] = s["item"]["question"]
                     s["item"]["question"] += "\nImage text: " + caption
             except (OSError, Error, TimeoutError):
                 s["reason"] = "ocr_failed"
@@ -117,17 +149,14 @@ def build(page, args, model, index):
         try:
             async with asyncio.timeout_at(s["deadline"] - 1):
                 if args.demo:
-                    raw = json.dumps(
-                        dict(
-                            confidence="high",
-                            cited_ids=list(s["hits"]),
-                            **(
-                                {"choice_index": 0}
-                                if s["kind"] == "choice"
-                                else {"text": "Moon"}
-                            ),
-                        )
-                    )
+                    gold = DEMO_ANSWER_KEY.get(s["item"]["question"], [None])[0]
+                    if not gold:
+                        raw = json.dumps({"confidence": "low"})
+                    else:
+                        value = ({"choice_index": s["item"]["labels"].index(gold)}
+                                 if s["kind"] == "choice" else {"text": gold})
+                        raw = json.dumps(dict(confidence="high",
+                                              cited_ids=list(s["hits"]), **value))
                 else:
                     messages = prompt(s["item"], s["hits"])
                     if s["attempts"] > 1:
@@ -184,11 +213,21 @@ def build(page, args, model, index):
 
     def log(s):
         record = {k: v for k, v in s.items() if k not in ("hits", "start", "deadline")}
+        attempted = answer_value(s["item"], s["answer"])
+        confirmed = attempted if s["status"] == "confirmed" else None
         record.update(
+            record_type="item",
+            run_id=run_id,
+            item_number=len(seen),
             model="fixture" if args.demo else MODEL,
             mode="docs" if index else "general",
             elapsed_ms=round((monotonic() - s["start"]) * 1000),
+            confidence=s["answer"]["confidence"] if s["answer"] else None,
+            proposed_response=attempted,
+            response_sent=confirmed,
+            correct=correctness(s["item"], confirmed, s["status"], answer_key),
         )
+        records.append(record)
         with open(args.log, "a", encoding="utf8") as out:
             print(json.dumps(record), file=out)
         print(len(seen), s["status"], s["reason"], flush=True)
@@ -223,41 +262,96 @@ def build(page, args, model, index):
     return g.compile()
 
 
+def write_summary(args, records, end_reason):
+    counts = Counter(row["status"] for row in records)
+    graded = [row for row in records if row["correct"] is not None]
+    summary = {
+        "record_type": "summary", "run_id": args.run_id,
+        "model": "fixture" if args.demo else MODEL,
+        "mode": "docs" if args.docs else "general",
+        "end_reason": end_reason, "items": len(records),
+        "status_counts": dict(counts), "graded": len(graded),
+        "correct": sum(row["correct"] for row in graded),
+        "accuracy": sum(row["correct"] for row in graded) / len(graded) if graded else None,
+        "input_tokens": sum(row["tokens"] for row in records),
+    }
+    with open(args.log, "a", encoding="utf8") as out:
+        print(json.dumps(summary), file=out)
+    print(json.dumps(summary), flush=True)
+
+
+def load_answer_key(path):
+    if not path:
+        return {}
+    data = json.loads(path.read_text(encoding="utf8"))
+    if not isinstance(data, dict) or any(
+        not isinstance(q, str) or not isinstance(values, list) or not values
+        or any(not isinstance(v, str) or not v.strip() for v in values)
+        for q, values in data.items()
+    ):
+        raise ValueError("Answer key must map exact question text to lists of accepted strings")
+    return data
+
+
+def create_model():
+    return ChatGroq(model=MODEL, temperature=0, max_tokens=768, max_retries=0).bind(
+        **({"reasoning_effort": "low", "include_reasoning": False}
+           if MODEL.startswith("openai/gpt-oss") else {}),
+        response_format={"type": "json_object"},
+    )
+
+
+async def check_groq(model):
+    """One harmless synthetic request, no join code, private corpus or browser."""
+    item = {"question": "What is 2 + 2?", "labels": []}
+    try:
+        async with asyncio.timeout(15):
+            result = await model.ainvoke(prompt(item, {}))
+        decoded = Response.model_validate_json(result.content)
+        if guard(item, decoded, {}) != "ok" or decoded.text != "4":
+            raise ValueError("Unexpected validation reply")
+    except (APIError, TimeoutError, ValueError) as exc:
+        raise SystemExit(f"Groq preflight failed ({type(exc).__name__}); check the key, model, network and quota.") from exc
+    print(json.dumps({"groq": "ok", "model": MODEL,
+                      "input_tokens": (result.usage_metadata or {}).get("input_tokens")}), flush=True)
+
+
 async def run(args):
+    args.run_id = uuid4().hex
+    args.answer_key = load_answer_key(args.answer_key)
+    records = []
+    if not args.demo and not os.getenv("GROQ_API_KEY", "").strip():
+        raise SystemExit("Set GROQ_API_KEY in your terminal before starting live mode.")
     index = None
     if args.docs:
         from retrieval import Index
 
         index = Index(args.docs, args.chunk)
-    model = (
-        None
-        if args.demo
-        else ChatGroq(model=MODEL, temperature=0, max_tokens=768, max_retries=0).bind(
-            **(
-                {"reasoning_effort": "low", "include_reasoning": False}
-                if MODEL.startswith("openai/gpt-oss")
-                else {}
-            ),
-            response_format={"type": "json_object"},
-        )
-    )
+    model = None if args.demo else create_model()
+    if args.check_groq:
+        await check_groq(model)
+        return
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(
             headless=args.headless, executable_path=os.getenv("CHROMIUM")
         )
-        page = await browser.new_page()
-        if args.demo:
-            await page.set_content(Path("demo.html").read_text())
-        else:
-            await page.goto("https://www.menti.com/", wait_until="domcontentloaded")
-        await page.locator("input:visible").first.fill(args.code or "1234")
-        await page.get_by_role(
-            "button", name=re.compile("^join", re.IGNORECASE)
-        ).first.click()
-        await build(page, args, model, index).ainvoke(
-            {"ready": True}, config={"recursion_limit": 100000}
-        )
-        await browser.close()
+        try:
+            page = await browser.new_page()
+            await join(page, args.code or "1234",
+                       fixture=Path("demo.html").read_text() if args.demo else None,
+                       nickname=args.nickname, attempts=args.join_attempts)
+            outcome = await build(page, args, model, index, records).ainvoke(
+                {"ready": True}, config={"recursion_limit": 100000}
+            )
+            end_reason = outcome.get("end_reason", "session_ended")
+            write_summary(args, records, end_reason)
+            if end_reason != "session_ended":
+                raise SystemExit("Session not confirmed complete; check the host screen and run log.")
+        except JoinError as exc:
+            write_summary(args, records, "join_failed")
+            raise SystemExit(str(exc)) from exc
+        finally:
+            await browser.close()
 
 
 if __name__ == "__main__":
@@ -265,6 +359,7 @@ if __name__ == "__main__":
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--code")
     mode.add_argument("--demo", action="store_true")
+    mode.add_argument("--check-groq", action="store_true", help="Test a synthetic question against Groq without opening Mentimeter")
     p.add_argument("--docs", type=Path)
     p.add_argument("--log", default="run.jsonl")
     p.add_argument("--seconds", type=float, default=12)
@@ -272,7 +367,18 @@ if __name__ == "__main__":
     p.add_argument("--k", type=int, default=1)
     p.add_argument("--ocr", action="store_true")
     p.add_argument("--headless", action="store_true")
+    p.add_argument("--nickname", default="Hackathon Agent")
+    p.add_argument("--join-attempts", type=int, default=3)
+    p.add_argument("--read-attempts", type=int, default=3)
+    p.add_argument("--idle-seconds", type=float, default=30)
+    p.add_argument("--answer-key", type=Path, help="Optional host-created JSON mapping question text to acceptable answers; never sent to Groq")
     args = p.parse_args()
-    if args.k < 1 or args.chunk < 1 or args.seconds <= 1:
-        p.error("Use positive k and chunk, seconds > 1")
+    if args.code:
+        args.code = re.sub(r"\s+", "", args.code)
+        if not args.code.isdigit():
+            p.error("Enter the numeric join code from your own/organizer's presentation.")
+    if args.check_groq and args.docs:
+        p.error("--check-groq does not use documents")
+    if min(args.k, args.chunk, args.join_attempts, args.read_attempts) < 1 or args.seconds <= 1 or args.idle_seconds <= 0:
+        p.error("Use positive k/chunk/attempts/idle-seconds, seconds > 1")
     asyncio.run(run(args))

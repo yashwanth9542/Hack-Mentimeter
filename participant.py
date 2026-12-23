@@ -1,4 +1,5 @@
 import re
+import asyncio
 
 from playwright.async_api import Error
 
@@ -9,8 +10,9 @@ READ = r"""({options,field,seen})=>{
  const root=document.querySelector('main')||document.body
  const visible=s=>Array.from(root.querySelectorAll(s)).filter(e=>e.getClientRects().length && getComputedStyle(e).visibility!='hidden')
  const text=root.innerText
- if(/^(session ended|presentation (has )?ended|that's all)[.!]?$/im.test(text))return {end:true}
+ if(/^(session ended|presentation (has )?ended|this presentation is closed|that's all)[.!]?$/im.test(text))return {end:true}
  const question=visible('[data-testid=question],h1,h2,legend')[0]?.innerText.trim()
+ if(!question || visible('[placeholder="1234 5678"],input[placeholder*="code" i],input[placeholder*="nickname" i]').length || /^(join|enter (a |your |the )?(code|name|nickname)|choose (a |your )?(name|nickname)|waiting|welcome)/i.test(question))return false
  const index=text.match(/^(?:question\s+)?\d+\s*(?:of|\/)\s*\d+$/im)?.[0]||''
  const labels=visible(options).map(e=>e.innerText.trim()||e.getAttribute('aria-label'))
  if(!question||(!visible(field).length && labels.length<2)||labels.some(x=>!x))return false
@@ -21,11 +23,117 @@ READ = r"""({options,field,seen})=>{
 }"""
 
 
-async def read(page, seen):
+
+class JoinError(RuntimeError):
+    pass
+
+
+CODE = 'input[placeholder*="code" i], input[placeholder="1234 5678"], input[aria-label*="code" i], input[name*="code" i]'
+NICKNAME = 'input[placeholder*="nickname" i], input[aria-label*="nickname" i], input[name*="nickname" i], input[placeholder*="your name" i], input[aria-label*="your name" i]'
+JOIN_BUTTON = re.compile(r"^(join( quiz| presentation)?|submit|go)$", re.I)
+NICKNAME_BUTTON = re.compile(r"^(join( quiz)?|start|continue|ready|play)$", re.I)
+
+
+async def join(page, code, *, fixture=None, nickname="Hackathon Agent", attempts=3, timeout_ms=12000):
+    """Use only visible participant controls. Preserve the device and never guess a code."""
+    async def inspect():
+        return await page.evaluate(r"""({code,nick})=>{
+          const visible=s=>Array.from(document.querySelectorAll(s)).some(e=>e.getClientRects().length&&getComputedStyle(e).visibility!='hidden')
+          const text=document.body.innerText
+          if(/(?:invalid|expired|incorrect|wrong|not found).{0,30}(?:code|presentation)|(?:code|presentation).{0,30}(?:invalid|expired|incorrect|not found)/i.test(text))return 'rejected'
+          if(visible(nick))return 'nickname'
+          if(visible(code))return 'code'
+          if(/waiting for|wait for|quiz (?:will|is about to) start|presentation (?:has )?not started|you.re in|session ended/i.test(text))return 'joined'
+          return 'unknown'
+        }""", {"code": CODE, "nick": NICKNAME})
+
+    async def visible_one(selector):
+        fields = page.locator(selector).filter(visible=True)
+        return fields.first if await fields.count() == 1 else None
+
+    async def press(pattern):
+        button = page.get_by_role("button", name=pattern).filter(visible=True)
+        if await button.count() != 1:
+            raise JoinError("Expected one clearly labelled join/continue button.")
+        await button.first.click(timeout=timeout_ms)
+
+    last = "unable to see the join form"
+    loaded = False
+    for attempt in range(attempts):
+        submitted = False
+        nickname_sent = False
+        try:
+            if not loaded:
+                if fixture is None:
+                    await page.goto("https://www.menti.com/", wait_until="domcontentloaded", timeout=timeout_ms)
+                else:
+                    await page.set_content(fixture, timeout=timeout_ms)
+                loaded = True
+            # An optional-cookie rejection is safe; do not grant extra consent.
+            decline = page.get_by_role("button", name=re.compile(r"^(reject all|decline|only necessary cookies|use necessary cookies only)$", re.I)).filter(visible=True)
+            if await decline.count() == 1:
+                await decline.first.click(timeout=1000)
+            state = await inspect()
+            if state == "joined" or await page.evaluate(READ, {"options": OPTIONS, "field": FIELD, "seen": []}):
+                return
+            if state != "nickname":
+                field = page.locator(CODE).filter(visible=True).first
+                await field.wait_for(state="visible", timeout=timeout_ms)
+                field = await visible_one(CODE)
+                if field is None:
+                    raise JoinError("Cannot identify one code field.")
+                await field.fill(code, timeout=timeout_ms)
+                submitted = True
+                await press(JOIN_BUTTON)
+            # Allow a slow transition. Retry only when the code form is explicitly
+            # still shown/rejected; never click Join again on an ambiguous screen.
+            for _ in range(max(1, timeout_ms // 250)):
+                state = await inspect()
+                if state == "rejected":
+                    last = "The platform rejected the join code. Check the current host code."
+                    break
+                if state == "nickname" and not nickname_sent:
+                    field = await visible_one(NICKNAME)
+                    if field is None:
+                        raise JoinError("Cannot identify one nickname field.")
+                    await field.fill(nickname, timeout=timeout_ms)
+                    submitted = True
+                    nickname_sent = True
+                    await press(NICKNAME_BUTTON)
+                if state == "joined" or await page.evaluate(READ, {"options": OPTIONS, "field": FIELD, "seen": []}):
+                    return
+                await asyncio.sleep(.25)
+            else:
+                if state != "code":
+                    raise JoinError("Join may have succeeded, but the next screen is unrecognized; not resubmitting.")
+                last = "Join form remained visible; retrying the same code."
+        except Error as exc:
+            last = type(exc).__name__
+            # Before the click, a slow page/navigation may safely be retried.
+            if not submitted:
+                loaded = False
+            else:
+                # After a click, don't retry unless the same code form is visible
+                # or the platform explicitly rejected it.
+                try:
+                    state = await inspect()
+                    if state == "joined" or await page.evaluate(READ, {"options": OPTIONS, "field": FIELD, "seen": []}):
+                        return
+                    if state not in {"code", "rejected"}:
+                        raise JoinError("Join may have succeeded; not creating a second participant.") from exc
+                except Error:
+                    raise JoinError("Join acknowledgement could not be read; not submitting again.") from exc
+        if attempt + 1 < attempts:
+            print(f"Join attempt {attempt + 1} did not complete; retrying.", flush=True)
+            await asyncio.sleep(.5)
+    raise JoinError(f"Join failed after {attempts} attempts: {last}")
+
+
+async def read(page, seen, timeout_ms=30000):
     handle = await page.wait_for_function(
         READ,
         arg={"options": OPTIONS, "field": FIELD, "seen": seen},
-        timeout=0,
+        timeout=timeout_ms,
         polling=100,
     )
     try:
@@ -54,7 +162,7 @@ async def submit(page, item, answer):
 
     ack = page.get_by_text(
         re.compile(
-            r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded))[.!]?$",
+            r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded)|your answer is (?:correct|incorrect))[.!]?$",
             re.IGNORECASE,
         )
     ).first
