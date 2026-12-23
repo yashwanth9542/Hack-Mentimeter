@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from playwright.async_api import Error
-from agent import build, check_groq, correctness, load_answer_key, write_summary
+from agent import build, check_groq, correctness, load_answer_key, write_summary, parse_response, guard
 from rehearsal import DEMO_ANSWER_KEY
 from participant import JoinError, join, CODE, NICKNAME
 from retrieval import Index
@@ -61,6 +61,25 @@ class LiveReadinessTests(unittest.IsolatedAsyncioTestCase):
             path.write_text('{"Q":"A"}')
             with self.assertRaises(ValueError):
                 load_answer_key(path)
+
+    async def test_actual_groq_text_alias_preflight(self):
+        model=SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(
+            content='{"confidence":"high","answer":"4"}',usage_metadata={"input_tokens":8})))
+        await check_groq(model)
+
+    def test_answer_alias_preserves_strict_guard(self):
+        typed={"question":"Q","labels":[]}
+        a=parse_response(typed,'{"confidence":"high","answer":"4"}')
+        self.assertEqual(a.text,"4")
+        self.assertEqual(guard(typed,a,{"src":"The answer is 4."}),"unsupported")
+        a=parse_response(typed,'{"confidence":"high","answer":"4","cited_ids":["src"]}')
+        self.assertEqual(guard(typed,a,{"src":"The answer is 4."}),"ok")
+        with self.assertRaises(ValueError):
+            parse_response({"question":"Q","labels":["4","5"]},'{"confidence":"high","answer":"4"}')
+        with self.assertRaises(ValueError):
+            parse_response(typed,'{"confidence":"high","answer":"4","text":"5"}')
+        with self.assertRaises(ValueError):
+            parse_response(typed,'{"confidence":"high","answer":4}')
 
     async def test_groq_preflight_uses_synthetic_question(self):
         model=SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(

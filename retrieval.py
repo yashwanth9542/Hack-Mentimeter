@@ -46,7 +46,7 @@ if __name__ == "__main__":
     import time
     from pathlib import Path
 
-    from agent import MODEL, ChatGroq, Response, guard, prompt
+    from agent import MODEL, ChatGroq, guard, parse_response, prompt
 
     live = "--live" in sys.argv
     if live:
@@ -81,7 +81,7 @@ if __name__ == "__main__":
                     time.sleep(6.2)
                     result = model.invoke(messages)
                     tokens += result.usage_metadata["input_tokens"]
-                    response = Response.model_validate_json(result.content)
+                    response = parse_response(item, result.content)
                     value = (
                         response.text if guard(item, response, docs) == "ok" else None
                     )

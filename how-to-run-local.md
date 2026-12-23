@@ -38,7 +38,7 @@ python agent.py --demo --auto --docs quiz_docs --headless
 python retrieval.py
 ```
 
-Expect 14 tests, then five lines per rehearsal ending in `confirmed ok` and a summary. Remove --headless to watch. The fixture shows three choice and two text items and advances after a vote or simulated timeout. Use the bundled sources and defaults for this demo. Fixture responses are scripted, not live Groq answers.
+Expect 16 tests, then five lines per rehearsal ending in `confirmed ok` and a summary. Remove --headless to watch. The fixture shows three choice and two text items and advances after a vote or simulated timeout. Use the bundled sources and defaults for this demo. Fixture responses are scripted, not live Groq answers.
 
 ## 3. Connect Groq
 
