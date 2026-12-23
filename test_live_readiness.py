@@ -126,7 +126,7 @@ class JoinTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejected_join_retries_same_code(self):
         page=FakePage(["code","rejected","code","joined"])
         with patch("participant.asyncio.sleep",AsyncMock()):
-            await join(page,"12345678",fixture="fixture",attempts=2,timeout_ms=250)
+            await join(page,"12345678",fixture="fixture",attempts=2,timeout_ms=250,join_wait_ms=250)
         self.assertEqual(page.button.click.await_count,2)
         self.assertEqual(page.field.fill.await_count,2)
         self.assertTrue(all(x.args[0]=="12345678" for x in page.field.fill.await_args_list))
@@ -134,13 +134,36 @@ class JoinTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_post_join_is_not_retried(self):
         page=FakePage(["code","unknown"])
         with patch("participant.asyncio.sleep",AsyncMock()), self.assertRaises(JoinError):
-            await join(page,"12345678",fixture="fixture",attempts=3,timeout_ms=250)
+            await join(page,"12345678",fixture="fixture",attempts=3,timeout_ms=250,join_wait_ms=250)
         self.assertEqual(page.button.click.await_count,1)
+
+    async def test_slow_post_join_recovers_after_old_timeout(self):
+        page=FakePage(["code"] + ["unknown"] * 48 + ["joined"])
+        with patch("participant.asyncio.sleep", AsyncMock()) as sleep:
+            await join(page, "12345678", fixture="fixture")
+        self.assertEqual(page.button.click.await_count, 1)
+        self.assertEqual(sleep.await_count, 48)
+
+    async def test_unknown_waits_full_minute_without_resubmitting(self):
+        page=FakePage(["code"] + ["unknown"] * 240)
+        with patch("participant.asyncio.sleep", AsyncMock()) as sleep:
+            with self.assertRaisesRegex(JoinError, "After 60 seconds"):
+                await join(page, "12345678", fixture="fixture")
+        self.assertEqual(page.button.click.await_count, 1)
+        self.assertEqual(sleep.await_count, 240)
+        self.assertEqual(sum(c.args[0] for c in sleep.await_args_list), 60)
+
+    async def test_unknown_then_code_form_does_not_resubmit(self):
+        page=FakePage(["code", "unknown", "code"])
+        with patch("participant.asyncio.sleep", AsyncMock()):
+            with self.assertRaises(JoinError):
+                await join(page, "12345678", fixture="fixture", join_wait_ms=500)
+        self.assertEqual(page.button.click.await_count, 1)
 
     async def test_nickname_filled_only_once(self):
         page=FakePage(["code","nickname","nickname","joined"])
         with patch("participant.asyncio.sleep",AsyncMock()):
-            await join(page,"12345678",fixture="fixture",timeout_ms=750)
+            await join(page,"12345678",fixture="fixture",timeout_ms=750,join_wait_ms=750)
         self.assertEqual(page.button.click.await_count,2)
         self.assertEqual([c.args[0] for c in page.field.fill.await_args_list],["12345678","Hackathon Agent"])
 

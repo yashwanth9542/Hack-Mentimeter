@@ -431,7 +431,8 @@ async def run(args):
             page = await browser.new_page()
             await join(page, args.code or "1234",
                        fixture=Path("auto-demo.html" if args.auto else "demo.html").read_text(encoding="utf8") if args.demo else None,
-                       nickname=args.nickname, attempts=args.join_attempts)
+                       nickname=args.nickname, attempts=args.join_attempts,
+                       join_wait_ms=args.join_wait_seconds * 1000)
             outcome = await build(page, args, model, index, records).ainvoke(
                 {"ready": True}, config={"recursion_limit": 100000}
             )
@@ -462,6 +463,7 @@ if __name__ == "__main__":
     p.add_argument("--headless", action="store_true")
     p.add_argument("--nickname", default="Hackathon Agent")
     p.add_argument("--join-attempts", type=int, default=3)
+    p.add_argument("--join-wait-seconds", type=int, default=60, help="Wait after Join for the lobby or first question (independent of answer timer)")
     p.add_argument("--read-attempts", type=int, default=3)
     p.add_argument("--idle-seconds", type=float, default=30)
     p.add_argument("--answer-key", type=Path, help="Optional host-created JSON mapping question text to acceptable answers; never sent to Groq")
@@ -474,6 +476,6 @@ if __name__ == "__main__":
         p.error("--check-groq does not use documents")
     if args.auto and not args.docs:
         p.error("--auto requires a --docs folder")
-    if min(args.k, args.chunk, args.join_attempts, args.read_attempts) < 1 or args.seconds <= 1 or args.idle_seconds <= 0:
-        p.error("Use positive k/chunk/attempts/idle-seconds, seconds > 1")
+    if min(args.k, args.chunk, args.join_attempts, args.read_attempts, args.join_wait_seconds) < 1 or args.seconds <= 1 or args.idle_seconds <= 0:
+        p.error("Use positive k/chunk/attempts/join-wait-seconds/idle-seconds, seconds > 1")
     asyncio.run(run(args))

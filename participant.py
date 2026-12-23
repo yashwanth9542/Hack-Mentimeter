@@ -34,7 +34,7 @@ JOIN_BUTTON = re.compile(r"^(join( quiz| presentation)?|submit|go)$", re.I)
 NICKNAME_BUTTON = re.compile(r"^(join( quiz)?|start|continue|ready|play)$", re.I)
 
 
-async def join(page, code, *, fixture=None, nickname="Hackathon Agent", attempts=3, timeout_ms=12000):
+async def join(page, code, *, fixture=None, nickname="Hackathon Agent", attempts=3, timeout_ms=12000, join_wait_ms=60000):
     """Use only visible participant controls. Preserve the device and never guess a code."""
     async def inspect():
         return await page.evaluate(r"""({code,nick})=>{
@@ -84,28 +84,50 @@ async def join(page, code, *, fixture=None, nickname="Hackathon Agent", attempts
                     raise JoinError("Cannot identify one code field.")
                 await field.fill(code, timeout=timeout_ms)
                 submitted = True
-                await press(JOIN_BUTTON)
-            # Allow a slow transition. Retry only when the code form is explicitly
-            # still shown/rejected; never click Join again on an ambiguous screen.
-            for _ in range(max(1, timeout_ms // 250)):
-                state = await inspect()
-                if state == "rejected":
-                    last = "The platform rejected the join code. Check the current host code."
-                    break
-                if state == "nickname" and not nickname_sent:
-                    field = await visible_one(NICKNAME)
-                    if field is None:
-                        raise JoinError("Cannot identify one nickname field.")
-                    await field.fill(nickname, timeout=timeout_ms)
-                    submitted = True
-                    nickname_sent = True
-                    await press(NICKNAME_BUTTON)
-                if state == "joined" or await page.evaluate(READ, {"options": OPTIONS, "field": FIELD, "seen": []}):
-                    return
+                try:
+                    await press(JOIN_BUTTON)
+                except Error:
+                    # A navigation during the click may mean it succeeded.
+                    # Observe the current page before deciding whether to retry.
+                    pass
+            # Keep the browser open while a slow or unfamiliar post-join
+            # screen settles. The wait is independent of quiz answer time.
+            print(f"Waiting up to {join_wait_ms / 1000:g} seconds for the quiz lobby or first question...", flush=True)
+            ambiguous = state == "nickname"
+            polls = max(1, (join_wait_ms + 249) // 250)
+            for poll in range(polls):
+                try:
+                    state = await inspect()
+                    if state == "rejected":
+                        last = "The platform rejected the join code. Check the current host code."
+                        break
+                    if state != "code":
+                        ambiguous = True
+                    if state == "nickname" and not nickname_sent:
+                        field = await visible_one(NICKNAME)
+                        if field is None:
+                            # The screen might still be rendering.
+                            await asyncio.sleep(.25)
+                            continue
+                        await field.fill(nickname, timeout=timeout_ms)
+                        submitted = True
+                        nickname_sent = True
+                        await press(NICKNAME_BUTTON)
+                    if state == "joined" or await page.evaluate(READ, {"options": OPTIONS, "field": FIELD, "seen": []}):
+                        print("Participant joined; waiting for quiz questions.", flush=True)
+                        return
+                except Error:
+                    # Transient navigation errors are not evidence of rejection.
+                    ambiguous = True
+                if poll and poll % 40 == 0:
+                    print("Still waiting for a recognizable quiz screen...", flush=True)
                 await asyncio.sleep(.25)
             else:
-                if state != "code":
-                    raise JoinError("Join may have succeeded, but the next screen is unrecognized; not resubmitting.")
+                if ambiguous or state != "code":
+                    raise JoinError(
+                        f"After {join_wait_ms / 1000:g} seconds the quiz lobby/question was not recognized. "
+                        "Check that the host is on the first quiz slide, not the final leaderboard; not resubmitting."
+                    )
                 last = "Join form remained visible; retrying the same code."
         except Error as exc:
             last = type(exc).__name__
