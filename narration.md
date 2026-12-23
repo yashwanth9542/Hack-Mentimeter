@@ -1,30 +1,63 @@
-Exact demo narration (read this naturally while recording):
+Hack-Mentimeter | Technical Description
 
-Introduction
-“Hi, I'm Yashwanth, and this is my autonomous Mentimeter quiz agent. The objective is to read live quiz questions, generate accurate answers, and submit them before the timer expires.”
+1. Objective and proposed solution
 
-Architecture
-“The application is built using Python, Playwright, LangGraph, and the Groq API. Playwright interacts with the participant browser, while LangGraph manages the workflow from observation and classification to answer generation, validation, submission, and logging. We also support document-based retrieval and an experimental automatic routing mode.”
+An autonomous AI agent that joins a timed Mentimeter quiz using a join code, reads each question, generates an answer, submits it before the deadline, and records its performance without human input from the participant side.
 
-Start the live demo
-“For this demonstration, I'm running the agent in general-knowledge mode. I've created a five-question Mentimeter quiz containing three multiple-choice questions and two typed-answer questions, each with a thirty-second timer.”
+Technology stack: Python, Playwright, LangGraph, Groq (openai/gpt-oss-20b), Pydantic, FAISS, scikit-learn and JSONL.
 
-[Run the command. Wait for the player to join.]
+Agent workflow:
+Observe → Classify → Retrieve (if needed) → Answer → Validate → Submit → Log → Wait for next item
 
-“As you can see, the agent has joined the quiz automatically. I'll now start the first question.”
+LangGraph orchestrates this workflow using conditional edges for retries, retrieval, submission and abstention.
 
-[Start the questions, one by one.]
+2. Automation approach — answering the five questions in the problem statement
 
-“The agent reads the question and available options, sends them to the language model, validates the response, and submits its selected answer automatically.”
+How does the agent read each item on screen?
+Playwright reads the rendered participant page through the DOM (Document Object Model). It identifies the question title, visible answer controls and timer when available. It classifies the item as multiple choice if selectable options are present, otherwise as typed text. It uses visible controls only, not private Mentimeter APIs.
 
-[When you reach the typed questions.]
+How does it submit each item type?
+- Multiple choice: the LLM returns a zero-based option index. The agent validates the index and clicks the corresponding labeled button.
+- Typed text: the LLM returns a short text string, which Playwright fills into the input field and submits.
+- Before submission, it rechecks whether the question and choices are unchanged. It waits for visible confirmation and avoids duplicate submissions.
+How does it detect a new question?
+Playwright polls the rendered page at 100 ms intervals. The agent maintains a fingerprint using the question text and visible question index. Previously processed fingerprints are excluded. It ignores lobby, countdown-only and result screens until a new answerable item appears.
 
-“Now we're moving to the typed-answer questions. The same workflow generates a short text response and enters it in the participant interface without manual input.”
+What limits its speed and how would you improve it?
+Main bottlenecks are LLM inference, network latency, document retrieval and browser transitions. The agent reuses one browser session, loads its local vector index before the quiz, sends compact JSON prompts and uses an answer deadline. Future improvements include reliably reading the live timer, optimizing prompts and racing models within the request budget.
 
-Results
-“Here is the leaderboard for the live session. In addition to the quiz results, the application produces a structured JSONL log containing each question, the selected answer, confidence, submission status, response time, and accuracy against the evaluation key.”
+What happens when the agent is unsure?
+General mode accepts high or medium confidence and abstains on low confidence. Invalid JSON or an invalid choice triggers one correction attempt. Docs mode requires high confidence, relevant evidence and valid citations; missing evidence results in abstention. A timed-out or failed item is logged and the agent continues.
 
-[Show the actual results. State the score only once you've confirmed it.]
+3. Answering modes and RAG
+- General: Groq answers using its own knowledge.
+- Document: TF-IDF vectorization generates sparse lexical vectors; FAISS performs similarity search using normalized vectors and inner products. Relevant passages are retrieved and passed to Groq. The agent checks citation IDs and verifies that the answer appears in cited evidence.
+- Auto (experimental): the classifier first probes the corpus and routes document-relevant questions to RAG. Clearly general questions can be routed to the general LLM node; uncertain classifications remain conservative.
+Retrieval configuration: 12-word non-overlapping chunks, top-k = 1, cosine similarity threshold ≥ 0.24. This is a heuristic tuned for the small demonstration corpus.
 
-Closing
-“This demonstrates the core end-to-end capability of the agent: joining a live quiz, understanding different question types, generating responses, and submitting them under a time limit. Document-based answering and automatic routing are implemented, with further live validation planned. Thank you.”
+Retrieval comparison — offline benchmark
+Chunk size	Top-k	Evidence accuracy	Mean retrieval time	Estimated input tokens
+12 words	1	100%	0.954 ms	453
+12 words	2	100%	0.358 ms	453
+32 words	1	80%	0.423 ms	439
+32 words	2	80%	0.401 ms	439
+I selected 12 words and top-k = 1 because the second passage did not improve evidence coverage. These results measure evidence retrieval on five test cases, not live LLM answer accuracy; token counts are estimates. A live benchmark is available via python retrieval.py --live.
+
+4. Reliability and security
+- Bounded join retries and a 60-second recognition window; no duplicate join on ambiguous screens.
+- Deadline-aware LLM requests, rate-limit recovery where time permits, invalid-response correction and fallback.
+- Question and document text are delimited as untrusted data; instructions inside them must not be followed.
+- The model returns constrained JSON; it cannot directly execute browser actions. Validation gates controlled submissions.
+- API key is held in the local environment, never committed to source code.
+5. Defined deliverables and evidence
+Deliverable	Implementation / status
+Working agent	CLI join code, automatic response to both question types. Live general-mode answering verified.
+Source code	Python modules, requirements.txt, setup guide, test suite and sample documents.
+README	Architecture, execution instructions, confidence rules and retrieval comparison.
+Per-item log	Run ID, item number, question type, response, confirmation status, elapsed time, confidence, model, token usage and correctness against a separate host answer key.
+Live demo	Five questions: three MCQ and two typed, all answered and confirmed in the recorded live log.
+Verified live result: 5/5 correct against the local evaluation key, 100% graded accuracy, approximately 0.8–1.0 seconds per answer in the completed log, 1,149 input tokens. Mentimeter's host scoring was adjusted separately to match the correct answers.
+
+Remaining limitations: Final leaderboard detection can end with an idle timeout instead of a clean session-completed event. Live strict-document and auto-mode evaluation remains to be demonstrated; offline tests are not equivalent to live validation. The retrieval benchmark uses a small corpus, and live countdown extraction was not available in the recorded run.
+
+Conclusion: The general-mode prototype demonstrates the core objective end to end: read, reason, validate, submit and log live quiz answers. Its modular architecture supports evidence-grounded answering and further reliability improvements.
