@@ -1,0 +1,12 @@
+<!doctype html><title>Participant rehearsal</title>
+<main><input placeholder="Code"><button onclick="next()">Join</button></main>
+<script>
+let step=0, main=document.querySelector('main')
+function next(){
+ main.innerHTML=[
+ '<small>Question 1 of 2</small><h1>Which port serves Aurora?</h1><button role="radio" onclick="ack()">North</button><button role="radio" onclick="ack()">East</button>',
+ '<small>Question 2 of 2</small><h1>What is the Beacon password hint?</h1><textarea></textarea><button onclick="if(document.querySelector(\'textarea\').value===\'Moon\') ack()">Submit</button>',
+ 'Session ended'][step++]
+}
+function ack(){main.innerHTML='Vote received';setTimeout(next,500)}
+</script>

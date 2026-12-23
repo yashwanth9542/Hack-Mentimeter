@@ -1,0 +1,6 @@
+playwright
+langgraph
+langchain-groq
+faiss-cpu
+scikit-learn
+tiktoken
