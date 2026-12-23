@@ -37,7 +37,7 @@ python agent.py --demo --docs sources --headless
 python retrieval.py
 ```
 
-Expect four tests, then two lines per rehearsal ending in `confirmed ok`. Remove --headless to watch. The fixture shows one choice and one text item and advances after each acknowledgement. Use the bundled sources and defaults for this demo. If a custom corpus causes abstention the fixture will wait for a vote. Stop with Ctrl+C.
+Expect 12 tests, then five lines per rehearsal ending in `confirmed ok` and a summary. Remove --headless to watch. The fixture shows three choice and two text items and advances after a vote or simulated timeout. Use the bundled sources and defaults for this demo. Fixture responses are scripted, not live Groq answers.
 
 ## 3. Connect Groq
 
@@ -58,16 +58,35 @@ $env:GROQ_API_KEY = Read-Host 'Groq key' -MaskInput
 
 The default is openai/gpt-oss-20b with low reasoning effort. The published free plan listed 10 requests/minute, 100/day, 8,000 tokens/minute and 200,000/day when checked. Verify [models](https://console.groq.com/docs/models), [rate limits](https://console.groq.com/docs/rate-limits) and your account quota before running. Set GROQ_MODEL to override with a chat model supporting JSON object output. Rapid sessions and retries can exhaust quota.
 
+Verify the real API before starting a session:
+
+```powershell
+.\.venv\Scripts\python.exe agent.py --check-groq
+```
+
+Expect `{"groq":"ok", ...}`. This sends a synthetic arithmetic question only; never paste the key into logs or chat.
+
 ## 4. Join an authorized session
 
 Use a practice presentation with permission to send questions and, in docs mode, matching source excerpts to Groq. Replace 12345678 with the current participant code. Choose one command. Each can cast real votes.
 
 ```bash
-python agent.py --code 12345678 --seconds 12 --log general.jsonl
-python agent.py --code 12345678 --docs sources --chunk 12 --k 1 --log docs.jsonl
+python agent.py --code 12345678 --seconds 25 --log general.jsonl
+python agent.py --code 12345678 --docs sources --chunk 12 --k 1 --seconds 25 --log docs.jsonl
 ```
 
-Start headed so you can complete any extra join prompts. Present one radio question and one text question. Compare the host's received votes with the log. Keep the same browser open until the end message appears or press Ctrl+C. To use your own material put UTF-8 .txt files directly in private/ and pass --docs private. The index rebuilds on launch. For image text install Tesseract with English data, verify `tesseract --version` and add --ocr. Only a visible figure image or question-image in main is captured. OCR runs locally and the extracted text joins the prompt.
+Start headed to inspect the UI. Use a 30-second host timer and a 25-second agent cap; the shorter visible timer takes precedence. Present three Select Answer and two Type Answer slides. The code is supplied at the command line; spaces in a quoted code are removed. The agent can fill a clearly labelled nickname field; use `--nickname "Practice Agent"` to change it. Unknown or ambiguous join screens stop rather than resubmit. The public entry screen's code placeholder is supported; live question and acknowledgement selectors still require testing against your own session.
+
+For correctness, optionally save a host-owned key in `private/answers.json` (ignored by Git) and pass `--answer-key private/answers.json`. Format:
+
+```json
+{
+  "What is 12 × 8?": ["96"],
+  "What is the chemical symbol for oxygen?": ["O"]
+}
+```
+
+Use exact question text and all acceptable variants, including choice labels. The key is not sent to Groq. Correctness is null for unconfirmed votes or missing keys. An end summary reports confirmed/abstained/unverified counts and graded accuracy. Use the host results to reconcile unknown correctness.  Compare the host's received votes with the log. Keep the same browser open until the end message appears or press Ctrl+C. To use your own material put UTF-8 .txt files directly in private/ and pass --docs private. The index rebuilds on launch. For image text install Tesseract with English data, verify `tesseract --version` and add --ocr. Only a visible figure image or question-image in main is captured. OCR runs locally and the extracted text joins the prompt.
 
 ## 5. Compare retrieval settings
 
@@ -81,5 +100,5 @@ The second command makes real Groq calls spaced by 6.2 seconds. Allow about two 
 ## 6. Diagnose a run
 
 * Logs append one JSON object per observed item. Check status first, then reason, attempts, elapsed_ms, model, tokens and any scores. An answer field may contain a rejected proposal.
-* If join stalls, check the code, visible prompts and English Join button. If a question is missed, compare its rendered controls with OPTIONS, FIELD and READ in participant.py. Update those selectors and acknowledgement phrases against your own participant UI. The wait deliberately has no idle timeout.
+* If join stalls, check the code, visible prompts and English Join button. If a question is missed, compare its rendered controls with OPTIONS, FIELD and READ in participant.py. Update those selectors and acknowledgement phrases against your own participant UI. Reads retry on timeout/page errors (default 3 × 30 seconds); a still-unresponsive session ends with an incomplete status. Override using --idle-seconds and --read-attempts. Join attempts default to 3 and can be adjusted using --join-attempts.
 * For unverified votes inspect the host results before taking another action. For rate_limit wait for quota reset. For AuthenticationError check the shell variable and key. For no_evidence review the matched vocabulary and threshold. Run the offline tests after changes.
