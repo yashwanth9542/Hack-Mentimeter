@@ -2,9 +2,9 @@ import re
 from playwright.async_api import Error
 
 # Only visible DOM text and controls. Keep selectors together for layout changes.
-OPTIONS='[role=radio], label:has(input[type=radio]), [data-testid="option"]'
-FIELD='textarea,input[type=text],input:not([type])'
-READ=r"""({options,field,seen})=>{
+OPTIONS = '[role=radio], label:has(input[type=radio]), [data-testid="option"]'
+FIELD = "textarea,input[type=text],input:not([type])"
+READ = r"""({options,field,seen})=>{
  const root=document.querySelector('main')||document.body
  const visible=s=>Array.from(root.querySelectorAll(s)).filter(e=>e.getClientRects().length && getComputedStyle(e).visibility!='hidden')
  const text=root.innerText
@@ -19,24 +19,57 @@ READ=r"""({options,field,seen})=>{
  return {question,index,key,labels,seconds:timer?60*Number(timer[1]||0)+Number(timer[2]):null}
 }"""
 
-async def read(page,seen):
- handle=await page.wait_for_function(READ,arg=dict(options=OPTIONS,field=FIELD,seen=seen),timeout=0,polling=100)
- try:return await handle.json_value()
- finally:await handle.dispose()
 
-async def submit(page,item,answer):
- root=page.locator('main').first if await page.locator('main').count() else page.locator('body')
- async def current():
-  now=await page.evaluate(READ,dict(options=OPTIONS,field=FIELD,seen=[]))
-  return now and now.get('key')==item['key'] and now['labels']==item['labels'] and now['seconds']!=0
- ack=page.get_by_text(re.compile(r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded))[.!]?$",re.I)).first
- try:
-  if await ack.is_visible() or not await current():return 'stale'
-  if item['labels']:
-   await root.locator(OPTIONS).filter(visible=True).nth(answer['choice_index']).click()
-  else:await root.locator(FIELD).filter(visible=True).first.fill(answer['text'])
-  button=root.get_by_role('button',name=re.compile('^(submit( answer)?|send|vote)$',re.I)).first
-  if await button.is_visible() and await current():await button.click()
-  await ack.wait_for(timeout=2000)
-  return 'confirmed'
- except Error:return 'unverified'
+async def read(page, seen):
+    handle = await page.wait_for_function(
+        READ, arg=dict(options=OPTIONS, field=FIELD, seen=seen), timeout=0, polling=100
+    )
+    try:
+        return await handle.json_value()
+    finally:
+        await handle.dispose()
+
+
+async def submit(page, item, answer):
+    root = (
+        page.locator("main").first
+        if await page.locator("main").count()
+        else page.locator("body")
+    )
+
+    async def current():
+        now = await page.evaluate(READ, dict(options=OPTIONS, field=FIELD, seen=[]))
+        return (
+            now
+            and now.get("key") == item["key"]
+            and now["labels"] == item["labels"]
+            and now["seconds"] != 0
+        )
+
+    ack = page.get_by_text(
+        re.compile(
+            r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded))[.!]?$",
+            re.I,
+        )
+    ).first
+    try:
+        if await ack.is_visible() or not await current():
+            return "stale"
+        if item["labels"]:
+            await (
+                root.locator(OPTIONS)
+                .filter(visible=True)
+                .nth(answer["choice_index"])
+                .click()
+            )
+        else:
+            await root.locator(FIELD).filter(visible=True).first.fill(answer["text"])
+        button = root.get_by_role(
+            "button", name=re.compile("^(submit( answer)?|send|vote)$", re.I)
+        ).first
+        if await button.is_visible() and await current():
+            await button.click()
+        await ack.wait_for(timeout=2000)
+        return "confirmed"
+    except Error:
+        return "unverified"
