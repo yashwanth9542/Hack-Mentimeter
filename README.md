@@ -23,7 +23,11 @@ Playwright joins through the visible code form, with bounded retries for explici
 
 Each item log has a run ID, item number, type, status, confidence, proposed answer, confirmed response (null for unverified/abstained), time, model and correctness. Correctness is calculated from a matching host-provided key for **confirmed** responses only; without one it is unknown, never inferred from the LLM confidence. The summary includes counts, graded accuracy and input tokens. An idle/error stop is not a successful completed session. The host-created scoring key is kept separate from model context.
 
-The mode is selected for the whole run. General mode uses the LLM's own knowledge; docs mode always retrieves before answering and never falls back to general knowledge. The agent decides per item whether to submit or abstain.
+The two required modes remain explicit. General mode uses the LLM's own knowledge; docs mode always retrieves before answering and never falls back to general knowledge. The agent decides per item whether to submit or abstain.
+
+Optional experimental **auto mode** (`--auto --docs quiz_docs`) classifies each question. First probe the corpus. Relevant evidence or explicit document wording routes to `retrieve → rag_answer`; otherwise a deadline-limited JSON classifier may route to the general `answer` node only with high confidence. Uncertain/failed classifications stay in docs mode and abstain without evidence. The routing reason and actual selected mode are logged. This is a conservative heuristic, not proof of intent; test classification errors separately, and use strict docs mode for a document-only evaluation.
+
+Four fictional Aurora Labs documents live in `quiz_docs/`. See [mixed host questions and answers](examples/auto-answers.json). `python agent.py --demo --auto --docs quiz_docs --headless` exercises scripted mixed routing with 3 document questions and 2 general questions. Live auto routing can consume an additional Groq request per no-evidence question, so watch request/minute limits.
 
 Public UI reference: [Mentimeter quiz participation](https://help.mentimeter.com/en/articles/2968253-participating-in-a-quiz-competition). The visible entry point is [menti.com](https://www.menti.com/). [Groq JSON object mode](https://console.groq.com/docs/structured-outputs) and [reasoning controls](https://console.groq.com/docs/reasoning) are used; a real API key and quota are required to validate.
 

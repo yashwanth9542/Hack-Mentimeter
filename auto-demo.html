@@ -1,0 +1,26 @@
+<!doctype html><title>Participant rehearsal</title>
+<main><input placeholder="Code"><button onclick="next()">Join</button></main>
+<script>
+let step=0, main=document.querySelector('main')
+const items=[
+ ["In which city is Aurora Labs headquartered?",["Silverbrook","Tokyo","Oakvale"],"Silverbrook"],
+ ["What is the response target for Gold support tickets?",["four hours","two hours","one hour"],"two hours"],
+ ["What is the name of the Aurora Labs flagship instrument?",["Orbit","Helix","Nova"],"Nova"],
+ ["What is 12 × 8?",[],"96"],
+ ["What is the chemical symbol for oxygen?",[],"O"]
+]
+function next(){
+ if(step===items.length){main.innerHTML='Session ended';return}
+ const [q,choices,gold]=items[step++]
+ main.innerHTML='<small>Question '+step+' of '+items.length+'</small><h1>'+q+'</h1><span role="timer">12</span>'
+ if(choices.length){
+   choices.forEach(label=>{const b=document.createElement('button');b.setAttribute('role','radio');b.textContent=label;b.onclick=()=>ack(label);main.append(b)})
+ } else {
+   const f=document.createElement('textarea');main.append(f)
+   const b=document.createElement('button');b.textContent='Submit';b.onclick=()=>ack(f.value);main.append(b)
+ }
+ // Like a host advancing after time expires, an abstention cannot stall rehearsal.
+ const question=step;setTimeout(()=>{if(step===question&&main.querySelector('h1'))next()},12000)
+}
+function ack(value){main.innerHTML='Vote received';const question=step;setTimeout(()=>{if(step===question)next()},250)}
+</script>

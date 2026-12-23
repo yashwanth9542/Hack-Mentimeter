@@ -34,10 +34,11 @@ If activation is disabled, replace python in each subsequent command with `.\.ve
 python -m unittest -v
 python agent.py --demo --headless
 python agent.py --demo --docs sources --headless
+python agent.py --demo --auto --docs quiz_docs --headless
 python retrieval.py
 ```
 
-Expect 12 tests, then five lines per rehearsal ending in `confirmed ok` and a summary. Remove --headless to watch. The fixture shows three choice and two text items and advances after a vote or simulated timeout. Use the bundled sources and defaults for this demo. Fixture responses are scripted, not live Groq answers.
+Expect 14 tests, then five lines per rehearsal ending in `confirmed ok` and a summary. Remove --headless to watch. The fixture shows three choice and two text items and advances after a vote or simulated timeout. Use the bundled sources and defaults for this demo. Fixture responses are scripted, not live Groq answers.
 
 ## 3. Connect Groq
 
@@ -87,6 +88,16 @@ For correctness, optionally save a host-owned key in `private/answers.json` (ign
 ```
 
 Use exact question text and all acceptable variants, including choice labels. The key is not sent to Groq. Correctness is null for unconfirmed votes or missing keys. An end summary reports confirmed/abstained/unverified counts and graded accuracy. Use the host results to reconcile unknown correctness.  Compare the host's received votes with the log. Keep the same browser open until the end message appears or press Ctrl+C. To use your own material put UTF-8 .txt files directly in private/ and pass --docs private. The index rebuilds on launch. For image text install Tesseract with English data, verify `tesseract --version` and add --ocr. Only a visible figure image or question-image in main is captured. OCR runs locally and the extracted text joins the prompt.
+
+### Mixed rehearsal using the four sample documents
+
+Create a fresh Quiz Competition with the five questions in [examples/auto-answers.json](examples/auto-answers.json), three Select Answer and two Type Answer. Suggested options for the first three: Silverbrook/Tokyo/Oakvale; four hours/two hours/one hour; Orbit/Helix/Nova. The final two are typed. Run:
+
+```powershell
+.\.venv\Scripts\python.exe agent.py --code 12345678 --docs quiz_docs --auto --seconds 25 --answer-key examples/auto-answers.json --log mixed.jsonl
+```
+
+A question with relevant source passages goes to the separate RAG node. A clearly independent general-knowledge question without evidence can go to the general answer node if classified with high confidence. Ambiguity stays in docs mode; no evidence means abstain. The generated index exists in memory. To test strict docs-only mode omit `--auto`. To test strict general mode omit both flags. Use only a host-approved session.
 
 ## 5. Compare retrieval settings
 

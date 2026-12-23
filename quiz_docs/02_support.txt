@@ -1,0 +1,1 @@
+Aurora Labs support tickets use the priority labels Bronze, Silver and Gold. Gold requests have a response target of two hours.
