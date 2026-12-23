@@ -1,4 +1,5 @@
 from time import perf_counter
+
 import faiss
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
@@ -39,17 +40,25 @@ CASES = [
     ("Who manages payroll?", None),
 ]
 if __name__ == "__main__":
-    import sys, json, tiktoken
+    import json
+    import sys
+    import time
     from pathlib import Path
-    from agent import prompt, ChatGroq, MODEL, guard, Response
+
+    from agent import MODEL, ChatGroq, Response, guard, prompt
 
     live = "--live" in sys.argv
     if live:
         model = ChatGroq(
-            model=MODEL, max_retries=0, timeout=8, temperature=0, max_tokens=160
-        ).bind(response_format={"type": "json_object"})
-    else:
-        enc = tiktoken.get_encoding("cl100k_base")
+            model=MODEL, max_retries=0, timeout=8, temperature=0, max_tokens=768
+        ).bind(
+            **(
+                {"reasoning_effort": "low", "include_reasoning": False}
+                if MODEL.startswith("openai/gpt-oss")
+                else {}
+            ),
+            response_format={"type": "json_object"},
+        )
     for size in [12, 32]:
         idx = Index(Path("sources"), size)
         for k in [1, 2]:
@@ -65,9 +74,10 @@ if __name__ == "__main__":
                 item = dict(question=q, labels=[])
                 messages = prompt(item, docs)
                 if not live:
-                    tokens += sum(len(enc.encode(m)) for _, m in messages)
+                    tokens += sum((len(m) + 3) // 4 for _, m in messages)
                     continue
                 try:
+                    time.sleep(6.2)
                     result = model.invoke(messages)
                     tokens += result.usage_metadata["input_tokens"]
                     response = Response.model_validate_json(result.content)

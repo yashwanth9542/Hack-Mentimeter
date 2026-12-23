@@ -1,4 +1,5 @@
 import re
+
 from playwright.async_api import Error
 
 # Only visible DOM text and controls. Keep selectors together for layout changes.
@@ -49,7 +50,7 @@ async def submit(page, item, answer):
     ack = page.get_by_text(
         re.compile(
             r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded))[.!]?$",
-            re.I,
+            re.IGNORECASE,
         )
     ).first
     try:
@@ -65,7 +66,7 @@ async def submit(page, item, answer):
         else:
             await root.locator(FIELD).filter(visible=True).first.fill(answer["text"])
         button = root.get_by_role(
-            "button", name=re.compile("^(submit( answer)?|send|vote)$", re.I)
+            "button", name=re.compile("^(submit( answer)?|send|vote)$", re.IGNORECASE)
         ).first
         if await button.is_visible() and await current():
             await button.click()

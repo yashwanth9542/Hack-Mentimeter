@@ -1,15 +1,21 @@
-import argparse, asyncio, json, os, re
+import argparse
+import asyncio
+import json
+import os
+import re
 from pathlib import Path
 from time import monotonic
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
-from groq import RateLimitError, APIError
+
+from groq import APIError, RateLimitError
 from langchain_groq import ChatGroq
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import END, START, StateGraph
 from playwright.async_api import async_playwright
+from pydantic import BaseModel, ConfigDict, Field
+
 from participant import read, submit
 
-MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 
 class Response(BaseModel):
@@ -51,7 +57,7 @@ def guard(item, answer, hits):
             return "unsupported"
         value = item["labels"][answer.choice_index] if item["labels"] else answer.text
         if not any(
-            re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", hits[k], re.I)
+            re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", hits[k], re.IGNORECASE)
             for k in answer.cited_ids
         ):
             return "unsupported"
@@ -212,8 +218,13 @@ async def run(args):
     model = (
         None
         if args.demo
-        else ChatGroq(model=MODEL, temperature=0, max_tokens=160, max_retries=0).bind(
-            response_format={"type": "json_object"}
+        else ChatGroq(model=MODEL, temperature=0, max_tokens=768, max_retries=0).bind(
+            **(
+                {"reasoning_effort": "low", "include_reasoning": False}
+                if MODEL.startswith("openai/gpt-oss")
+                else {}
+            ),
+            response_format={"type": "json_object"},
         )
     )
     async with async_playwright() as pw:
@@ -226,7 +237,9 @@ async def run(args):
         else:
             await page.goto("https://www.menti.com/", wait_until="domcontentloaded")
         await page.locator("input:visible").first.fill(args.code or "1234")
-        await page.get_by_role("button", name=re.compile("^join", re.I)).first.click()
+        await page.get_by_role(
+            "button", name=re.compile("^join", re.IGNORECASE)
+        ).first.click()
         await build(page, args, model, index).ainvoke(
             {"ready": True}, config={"recursion_limit": 100000}
         )
@@ -241,8 +254,8 @@ if __name__ == "__main__":
     p.add_argument("--docs", type=Path)
     p.add_argument("--log", default="run.jsonl")
     p.add_argument("--seconds", type=float, default=12)
-    p.add_argument("--chunk", type=int, default=32)
-    p.add_argument("--k", type=int, default=2)
+    p.add_argument("--chunk", type=int, default=12)
+    p.add_argument("--k", type=int, default=1)
     p.add_argument("--headless", action="store_true")
     args = p.parse_args()
     if args.k < 1 or args.chunk < 1 or args.seconds <= 1:
