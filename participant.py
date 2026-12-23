@@ -4,15 +4,17 @@ import asyncio
 from playwright.async_api import Error
 
 # Only visible DOM text and controls. Keep selectors together for layout changes.
-OPTIONS = '[role=radio], label:has(input[type=radio]), [data-testid="option"]'
-FIELD = "textarea,input[type=text],input:not([type])"
+LIVE_ROOT = '[data-testid="voting-background"]'
+LIVE_CHOICES = '[data-testid="quiz-choices-voter"] button[type="submit"][aria-label]:not([disabled]):not([aria-disabled="true"])'
+OPTIONS = '[role=radio], label:has(input[type=radio]), [data-testid="option"], ' + LIVE_CHOICES
+FIELD = "textarea,input[type=text]:not([data-testid=quiz-player-name]):not([data-testid=vote-code]),input:not([type]):not([data-testid=quiz-player-name])"
 READ = r"""({options,field,seen})=>{
- const root=document.querySelector('main')||document.body
+ const root=document.querySelector('[data-testid="voting-background"]')||document.querySelector('main')||document.body
  const visible=s=>Array.from(root.querySelectorAll(s)).filter(e=>e.getClientRects().length && getComputedStyle(e).visibility!='hidden')
  const text=root.innerText
  if(/^(session ended|presentation (has )?ended|this presentation is closed|that's all)[.!]?$/im.test(text))return {end:true}
- const question=visible('[data-testid=question],h1,h2,legend')[0]?.innerText.trim()
- if(!question || visible('[placeholder="1234 5678"],input[placeholder*="code" i],input[placeholder*="nickname" i]').length || /^(join|enter (a |your |the )?(code|name|nickname)|choose (a |your )?(name|nickname)|waiting|welcome)/i.test(question))return false
+ const question=(visible('[data-testid="voting-title"]')[0]||visible('[data-testid=question],h1,h2,legend')[0])?.innerText.trim()
+ if(!question || visible('[placeholder="1234 5678"],input[placeholder*="code" i],input[placeholder*="nickname" i],input[data-testid=quiz-player-name]').length || /^(join|enter (a |your |the )?(code|name|nickname)|choose (a |your )?(name|nickname)|waiting|wait for|welcome|get ready|respond quickly|let.s see your results|you (didn.t|haven.t) respond|correct$|incorrect$)/i.test(question))return false
  const index=text.match(/^(?:question\s+)?\d+\s*(?:of|\/)\s*\d+$/im)?.[0]||''
  const labels=visible(options).map(e=>e.innerText.trim()||e.getAttribute('aria-label'))
  if(!question||(!visible(field).length && labels.length<2)||labels.some(x=>!x))return false
@@ -29,7 +31,7 @@ class JoinError(RuntimeError):
 
 
 CODE = 'input[placeholder*="code" i], input[placeholder="1234 5678"], input[aria-label*="code" i], input[name*="code" i]'
-NICKNAME = 'input[placeholder*="nickname" i], input[aria-label*="nickname" i], input[name*="nickname" i], input[placeholder*="your name" i], input[aria-label*="your name" i]'
+NICKNAME = 'input[data-testid="quiz-player-name"], input[placeholder*="nickname" i], input[aria-label*="nickname" i], input[name*="nickname" i], input[placeholder*="your name" i], input[aria-label*="your name" i]'
 JOIN_BUTTON = re.compile(r"^(join( quiz| presentation)?|submit|go)$", re.I)
 NICKNAME_BUTTON = re.compile(r"^(join( quiz)?|start|continue|ready|play)$", re.I)
 
@@ -44,6 +46,7 @@ async def join(page, code, *, fixture=None, nickname="Hackathon Agent", attempts
           if(visible(nick))return 'nickname'
           if(visible(code))return 'code'
           if(/waiting for|wait for|quiz (?:will|is about to) start|presentation (?:has )?not started|you.re in|session ended/i.test(text))return 'joined'
+          if(visible('[data-testid="quiz-choices-voter"]') && /respond quickly to get more points|get ready to play/i.test(text))return 'joined'
           return 'unknown'
         }""", {"code": CODE, "nick": NICKNAME})
 
@@ -165,7 +168,9 @@ async def read(page, seen, timeout_ms=30000):
 
 
 async def submit(page, item, answer):
-    root = (
+    live = page.locator(LIVE_ROOT).filter(visible=True)
+    is_live = await live.count() == 1
+    root = live.first if is_live else (
         page.locator("main").first
         if await page.locator("main").count()
         else page.locator("body")
@@ -182,9 +187,11 @@ async def submit(page, item, answer):
             and now["seconds"] != 0
         )
 
-    ack = page.get_by_text(
+    ack = root.get_by_text(
         re.compile(
-            r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded)|your answer is (?:correct|incorrect))[.!]?$",
+            r"^(vote received|answer submitted|thanks for voting|your (vote|answer) has been (received|submitted|recorded)|your answer is (?:correct|incorrect)"
+            + (r"|let[’']s see your results|correct|incorrect" if is_live else "")
+            + r")[.!]?$",
             re.IGNORECASE,
         )
     ).first
@@ -192,12 +199,13 @@ async def submit(page, item, answer):
         if await ack.is_visible() or not await current():
             return "stale"
         if item["labels"]:
-            await (
-                root.locator(OPTIONS)
-                .filter(visible=True)
-                .nth(answer["choice_index"])
-                .click()
-            )
+            option = root.locator(OPTIONS).filter(visible=True).nth(answer["choice_index"])
+            direct = await option.evaluate("(e) => e.matches('button[type=submit]')")
+            await option.click()
+            if direct:
+                # The live choice button itself submits the answer.
+                await ack.wait_for(timeout=4000)
+                return "confirmed"
         else:
             await root.locator(FIELD).filter(visible=True).first.fill(answer["text"])
         button = root.get_by_role(
