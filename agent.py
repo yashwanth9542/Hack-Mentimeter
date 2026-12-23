@@ -221,12 +221,10 @@ async def run(args):
             headless=args.headless, executable_path=os.getenv("CHROMIUM")
         )
         page = await browser.new_page()
-        await page.goto(
-            Path("demo.html").resolve().as_uri()
-            if args.demo
-            else "https://www.menti.com/",
-            wait_until="domcontentloaded",
-        )
+        if args.demo:
+            await page.set_content(Path("demo.html").read_text())
+        else:
+            await page.goto("https://www.menti.com/", wait_until="domcontentloaded")
         await page.locator("input:visible").first.fill(args.code or "1234")
         await page.get_by_role("button", name=re.compile("^join", re.I)).first.click()
         await build(page, args, model, index).ainvoke(
